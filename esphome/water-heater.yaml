@@ -1,0 +1,156 @@
+# Resideo / Honeywell WV8840 gas water heater valve -> ESPHome -> Home Assistant
+#
+# Protocol + ESPHome driver: https://github.com/russdill/resideo (MIT, Russ Dill)
+# This file adds a wiring choice for a classic ESP32 plus a few extras:
+#   - link health entities (Valve link / Valve connected / Valve reply / Valve missed replies)
+#   - a faster tank temperature filter than the package default
+#   - hides the package's "Leak Detected" switch (it injects a leak LOCKOUT on a live valve)
+#   - a restart button
+#
+# Wiring (classic ESP32 / esp32dev):
+#   valve pin 1 RX  <- GPIO17  (ESP TX; this wire also powers the valve's logic, no resistor)
+#   valve pin 2 TX  -> GPIO4   (ESP RX; optional 1 k series resistor at the ESP end on long runs)
+#   valve pin 3 GND <-> GND
+#   GPIO26 = dummy TX for the receive-only UART. Leave it unconnected.
+
+esphome:
+  name: water-heater
+  friendly_name: Water Heater
+
+esp32:
+  board: esp32dev
+  framework:
+    # Upstream uses esp-idf. The arduino framework also works on current
+    # ESPHome (ours has run on arduino since 2026-11).
+    type: esp-idf
+
+logger:
+  level: DEBUG   # VERBOSE shows every Modbus frame; handy while wiring
+
+api:
+  encryption:
+    key: !secret water_heater_api_key
+
+ota:
+  - platform: esphome
+    password: !secret water_heater_ota_password
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+  ap:
+    ssid: "Water Heater Fallback"
+    password: !secret fallback_ap_password
+
+captive_portal:
+
+substitutions:
+  uart_tx: GPIO17
+  uart_rx: GPIO4
+  uart_dummy_tx: GPIO26
+  modbus_id: modbus1
+
+packages:
+  resideo:
+    url: https://github.com/russdill/resideo
+    ref: main          # or pin a commit, e.g. c7bee6d3c08a40d1efee94e976516c05ac5f7c12
+    files:
+      - packages/modbus-esp32c3.yaml   # named for the C3, works on the classic ESP32 too
+      - packages/wv8840c-modbus.yaml
+
+# ---------------------------------------------------------------------------
+# Link health. The package polls the status block every 10 s. We count each
+# poll that went out, and each one that came back, and keep the last 30 as bits.
+# ---------------------------------------------------------------------------
+globals:
+  - id: valve_last_rx          # millis() of the last good status reply
+    type: uint32_t
+    initial_value: '0'
+  - id: valve_hist             # newest poll in bit 0; 1 = no reply
+    type: uint32_t
+    initial_value: '0'
+  - id: valve_pending          # a status poll is out and unanswered
+    type: bool
+    initial_value: 'false'
+
+modbus_controller:
+  - id: !extend modbus_device
+    on_command_sent:
+      - lambda: |-
+          // Only the status-block poll (function 4, register 0) counts.
+          if (function_code != 4 || address != 0) return;
+          if (id(valve_pending)) {            // previous poll never answered
+            id(valve_hist) = (id(valve_hist) << 1) | 1;
+            id(valve_reply).publish_state(false);
+          }
+          id(valve_pending) = true;
+
+sensor:
+  # Every good status reply updates the tank temperature first, so hook it.
+  # The package smooths this with a slow moving average (about 10 min of lag,
+  # and a bad reading takes minutes to wash out). Replace it: median of 3
+  # (drops a single glitch), publish every 30 s, >250 F = invalid.
+  # Lists APPEND under !extend, so remove the old filters first, then add ours.
+  - id: !extend tank_temperature
+    on_raw_value:
+      - lambda: |-
+          id(valve_last_rx) = millis();
+          if (id(valve_pending)) {
+            id(valve_hist) <<= 1;             // record a hit
+            id(valve_pending) = false;
+          }
+          id(valve_reply).publish_state(true);
+    filters: !remove
+  - id: !extend tank_temperature
+    filters:
+      - multiply: 0.1
+      - median:
+          window_size: 3
+          send_every: 3
+      - lambda: 'return x > 250.0 ? NAN : x;'
+
+  - platform: template
+    name: "Valve missed replies"
+    id: valve_missed
+    icon: mdi:lan-disconnect
+    accuracy_decimals: 0
+    state_class: measurement
+    update_interval: 10s
+    lambda: 'return __builtin_popcount(id(valve_hist) & 0x3FFFFFFF);'
+
+binary_sensor:
+  # On = the valve answered in the last 25 s (2 polls in a row missed = off).
+  - platform: template
+    name: "Valve connected"
+    id: valve_connected
+    device_class: connectivity
+    lambda: 'return id(valve_last_rx) != 0 && (millis() - id(valve_last_rx)) < 25000;'
+  # Per-poll result, published every ~10 s. Shown as a 1-hour timeline it
+  # reacts at once when you plug or unplug something.
+  - platform: template
+    name: "Valve reply"
+    id: valve_reply
+    device_class: connectivity
+
+text_sensor:
+  - platform: template
+    name: "Valve link"
+    id: valve_link
+    icon: mdi:lan-connect
+    update_interval: 5s
+    lambda: |-
+      if (id(valve_last_rx) == 0 || millis() - id(valve_last_rx) > 25000)
+        return {"No reply"};
+      if (__builtin_popcount(id(valve_hist) & 0x3FFFFFFF) == 0)
+        return {"OK"};
+      return {"Missing replies"};
+
+switch:
+  # The package's "Leak Detected" switch writes the leak flag, which locks the
+  # valve out. Keep it away from dashboards and voice assistants.
+  - id: !extend leak_detected
+    internal: true
+
+button:
+  - platform: restart
+    name: "Restart"

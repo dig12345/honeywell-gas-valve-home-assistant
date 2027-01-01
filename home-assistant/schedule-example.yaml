@@ -1,0 +1,61 @@
+# Weekly hot water schedule, by setback.
+#
+# How control works: HA can't turn the valve's knob. It sets the valve's
+# "setback" temperature (55-155 F), and while "Enable Setback Temperature" is on
+# the valve holds the tank at that instead of the knob setting.
+#   Lowering below the knob: verified. The burner stops at once and refires about 10 F under the new target.
+#   Raising above the knob: NOT verified. So turn the knob to the hottest you'd
+#   ever want (we leave ours at max, 155 F) and let HA lower it from there.
+#   When the setback goes up, the valve ramps its active setpoint up slowly
+#   (about 0.2 F every 10-40 s) instead of jumping.
+#
+# This example: hotter on weekday evenings and all weekend, cooler otherwise.
+# It re-checks every 5 minutes and at HA start, so a restart or an ESP reboot
+# never leaves the tank stuck at the wrong temperature. It only writes when the
+# value differs.
+#
+# Assumes the ESPHome device is named "water-heater".
+
+automation:
+  - id: water_heater_schedule
+    alias: Water Heater Schedule
+    mode: single
+    triggers:
+      - trigger: time_pattern
+        minutes: /5
+      - trigger: homeassistant
+        event: start
+      - trigger: state
+        entity_id: sensor.water_heater_valve_link
+        to: OK
+    variables:
+      normal: 125      # F, must be at or under the knob setting
+      boost: 140       # F, must be at or under the knob setting
+      wanted: >-
+        {% set n = now() %}
+        {% set weekend = n.isoweekday() in [6, 7] %}
+        {% set evening = n.hour >= 17 and n.hour < 23 %}
+        {{ boost if (weekend or evening) else normal }}
+    conditions:
+      - condition: state
+        entity_id: sensor.water_heater_valve_link
+        state: [OK, Missing replies]
+    actions:
+      - if:
+          - condition: state
+            entity_id: switch.water_heater_enable_setback_temperature
+            state: "off"
+        then:
+          - action: switch.turn_on
+            target:
+              entity_id: switch.water_heater_enable_setback_temperature
+      - if:
+          - condition: template
+            value_template: >-
+              {{ (states('number.water_heater_setback_temperature') | float(0) - wanted | float) | abs > 0.2 }}
+        then:
+          - action: number.set_value
+            target:
+              entity_id: number.water_heater_setback_temperature
+            data:
+              value: "{{ wanted }}"

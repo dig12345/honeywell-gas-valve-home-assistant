@@ -1,0 +1,148 @@
+# Water heater alarm for Home Assistant
+#
+# Assumes the ESPHome device is named "water-heater" (entities sensor.water_heater_*).
+# Enable these entities first (Settings > Devices > Water Heater; the package
+# hides them by default): Solenoid Drive Voltage, Problem, Control State, Heating.
+#
+# Two parts:
+#   1. A template sensor that names the worst current problem (or "ok").
+#   2. An automation that alerts on it, re-alerts every 2 h while it lasts, and sends
+#      an all-clear only if it had actually alerted.
+#
+# The thresholds come from one 50 gal natural-gas tank. Tune them for yours.
+
+# ---------------------------------------------------------------------------
+# 1. configuration.yaml, under `template:`
+# ---------------------------------------------------------------------------
+template:
+  - sensor:
+      - name: "Water Heater Alarm Status"
+        unique_id: water_heater_alarm_status
+        icon: mdi:water-boiler-alert
+        # esp_offline    ESP unreachable from HA
+        # no_reply       ESP up, valve not answering (cable, connector)
+        # problem        the valve itself reports a fault code
+        # pilot_out      knob On/Pilot but the pilot's power (solenoid drive voltage) is ~0 V.
+        #                The valve's own low-thermopile flag and LED can't be trusted here:
+        #                the ESP keeps the valve logic powered.
+        # not_recovering burner has been calling for heat for over 60 min (normal: 6-35 min)
+        # cold           under 100 F for 60 min with the knob On and no low setback (backstop;
+        #                a big bath pulls the valve's lower-tank sensor into the 80s for ~20 min)
+        state: >-
+          {% set link = states('sensor.water_heater_valve_link') %}
+          {% set prob = states('sensor.water_heater_problem') %}
+          {% set volts = states('sensor.water_heater_solenoid_drive_voltage') | float(-1) %}
+          {% set tank = states('sensor.water_heater_tank_temperature') | float(-1) %}
+          {% set setback_low = is_state('switch.water_heater_enable_setback_temperature', 'on')
+               and states('number.water_heater_setback_temperature') | float(155) < 110 %}
+          {% if link in ['unavailable', 'unknown'] %}esp_offline
+          {% elif link == 'No reply' %}no_reply
+          {% elif prob not in ['None', 'unknown', 'unavailable', ''] %}problem
+          {% elif states('sensor.water_heater_control_state') in ['On', 'Pilot'] and 0 <= volts < 0.05 %}pilot_out
+          {% elif is_state('binary_sensor.water_heater_heating', 'on')
+               and now() - states.binary_sensor.water_heater_heating.last_changed > timedelta(minutes=60) %}not_recovering
+          {% elif is_state('sensor.water_heater_control_state', 'On') and 0 < tank < 100 and not setback_low %}cold
+          {% else %}ok{% endif %}
+
+# ---------------------------------------------------------------------------
+# 2. automations.yaml (or paste into a new automation in YAML mode, without the leading "- ")
+#    Replace notify.notify with your phone, e.g. notify.mobile_app_<your_phone>.
+# ---------------------------------------------------------------------------
+automation:
+  - id: water_heater_alarm
+    alias: Water Heater Alarm
+    mode: queued
+    triggers:
+      - id: alert
+        trigger: state
+        entity_id: sensor.water_heater_alarm_status
+        to: [esp_offline, no_reply]
+        for: { minutes: 5 }
+      - id: alert
+        trigger: state
+        entity_id: sensor.water_heater_alarm_status
+        to: problem
+        for: { minutes: 2 }
+      - id: alert
+        trigger: state
+        entity_id: sensor.water_heater_alarm_status
+        to: pilot_out
+        for: { minutes: 5 }
+      - id: alert
+        trigger: state
+        entity_id: sensor.water_heater_alarm_status
+        to: not_recovering
+        for: { minutes: 1 }
+      - id: alert
+        trigger: state
+        entity_id: sensor.water_heater_alarm_status
+        to: cold
+        for: { minutes: 60 }
+      - id: renag
+        trigger: time_pattern
+        hours: /2
+      - id: clear
+        trigger: state
+        entity_id: sensor.water_heater_alarm_status
+        from: [esp_offline, no_reply, problem, pilot_out, not_recovering, cold]
+        to: ok
+    actions:
+      - choose:
+          - alias: Problem active - notify or re-notify
+            conditions:
+              - condition: template
+                value_template: >-
+                  {% set s = states('sensor.water_heater_alarm_status') %}
+                  {{ s not in ['ok', 'unknown', 'unavailable'] and (trigger.id == 'alert' or
+                     (now() - states.sensor.water_heater_alarm_status.last_changed).total_seconds() > 3600) }}
+            sequence:
+              - variables:
+                  s: "{{ states('sensor.water_heater_alarm_status') }}"
+                  tank: "{{ states('sensor.water_heater_tank_temperature') | float(0) | round(0) | int }}"
+                  title: >-
+                    {{ {'esp_offline': '⚠️ Water heater ESP offline',
+                        'no_reply': '⚠️ Water heater valve not answering',
+                        'problem': '🔥 Water heater problem',
+                        'pilot_out': '🔥 Water heater pilot out',
+                        'not_recovering': '🔥 Water heater not recovering',
+                        'cold': '🥶 Water heater cold'}.get(s, 'Water heater alarm') }}
+                  msg: >-
+                    {{ {'esp_offline': 'The water heater ESP is offline (power or Wi-Fi). Monitoring is down.',
+                        'no_reply': 'The ESP is up but the valve is not answering. Check the cable at the valve COM port.',
+                        'problem': 'Valve reports: ' ~ states('sensor.water_heater_problem') ~ '. Tank ' ~ tank ~ ' °F.',
+                        'pilot_out': 'Knob is on but pilot power is 0 V, so the pilot is probably out. Tank ' ~ tank ~ ' °F. Relight with the ESP cable unplugged.',
+                        'not_recovering': 'Burner has been on over an hour and the tank is only ' ~ tank ~ ' °F. Check the burner and gas supply.',
+                        'cold': 'Tank has been under 100 °F for an hour (now ' ~ tank ~ ' °F) with the knob On.'}.get(s, s) }}
+              - action: notify.notify
+                data:
+                  title: "{{ title }}"
+                  message: "{{ msg }}"
+                  data:
+                    tag: water_heater_alarm     # one notification that updates in place
+                    importance: high            # Android only
+              - action: persistent_notification.create
+                data:
+                  title: "{{ title }}"
+                  message: "{{ msg }}"
+                  notification_id: water_heater_alarm
+          - alias: Resolved after a real alert - all-clear
+            conditions:
+              - condition: trigger
+                id: clear
+              - condition: template
+                value_template: >-
+                  {{ (trigger.to_state.last_changed - trigger.from_state.last_changed).total_seconds() >=
+                     {'esp_offline': 300, 'no_reply': 300, 'problem': 120, 'pilot_out': 300,
+                      'not_recovering': 60, 'cold': 3600}.get(trigger.from_state.state, 0) }}
+            sequence:
+              - action: notify.notify
+                data:
+                  title: "✅ Water heater back to normal"
+                  message: >-
+                    Tank {{ states('sensor.water_heater_tank_temperature') | float(0) | round(0) | int }} °F,
+                    valve link {{ states('sensor.water_heater_valve_link') }}.
+                  data:
+                    tag: water_heater_alarm
+              - action: persistent_notification.dismiss
+                data:
+                  notification_id: water_heater_alarm

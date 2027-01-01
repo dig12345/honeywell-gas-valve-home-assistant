@@ -1,0 +1,180 @@
+# Water heater dashboard (YAML-mode Lovelace dashboard).
+# Use it one of two ways:
+#   - Settings > Dashboards > Add dashboard > open it > pencil > three dots > Raw configuration editor, paste everything below "title:"
+#   - or register this file under lovelace: dashboards: in configuration.yaml (mode: yaml)
+# Assumes the ESPHome device is named "water-heater". Enable the package's hidden
+# entities it uses: Solenoid Drive Voltage, Problem, Control State, Heating, Status,
+# Low thermopile voltage.
+title: Water Heater
+views:
+- title: Water Heater
+  path: tank
+  icon: mdi:water-boiler
+  type: sections
+  max_columns: 3
+  sections:
+  - type: grid
+    cards:
+    - type: heading
+      heading: Now
+      heading_style: title
+    - type: history-graph
+      title: Valve replies (last hour)
+      hours_to_show: 1
+      grid_options:
+        columns: full
+      entities:
+      - entity: binary_sensor.water_heater_valve_reply
+        name: Reply
+    - type: tile
+      entity: sensor.water_heater_tank_temperature
+      name: Tank temperature
+      icon: mdi:thermometer-water
+    - type: tile
+      entity: binary_sensor.water_heater_heating
+      name: Calling for heat
+      icon: mdi:fire
+    - type: tile
+      entity: sensor.water_heater_solenoid_drive_voltage
+      name: Pilot power (0 V = pilot out)
+      icon: mdi:flash
+    - type: tile
+      entity: sensor.water_heater_status
+      name: Status
+      icon: mdi:information-outline
+    - type: tile
+      entity: sensor.water_heater_problem
+      name: Problem
+      icon: mdi:alert-circle-outline
+    - type: tile
+      entity: sensor.water_heater_control_state
+      name: Dial
+      icon: mdi:knob
+      visibility:
+      - condition: state
+        entity: sensor.water_heater_control_state
+        state_not: 'On'
+    - type: tile
+      entity: sensor.water_heater_temperature_control_setting
+      name: Dial
+      icon: mdi:knob
+      visibility:
+      - condition: state
+        entity: sensor.water_heater_control_state
+        state: 'On'
+    - type: tile
+      entity: sensor.water_heater_temperature_setting
+      name: Active setpoint
+      icon: mdi:target
+      visibility:
+      - condition: state
+        entity: sensor.water_heater_control_state
+        state: 'On'
+  - type: grid
+    column_span: 2
+    cards:
+    - type: heading
+      heading: Last 24 hours
+      heading_style: title
+    - type: history-graph
+      hours_to_show: 24
+      grid_options:
+        columns: full
+      entities:
+      - entity: sensor.water_heater_tank_temperature
+        name: Tank
+      - entity: sensor.water_heater_temperature_setting
+        name: Setpoint
+      - entity: binary_sensor.water_heater_heating
+        name: Calling for heat
+  - type: grid
+    cards:
+    - type: heading
+      heading: Setback
+      heading_style: title
+    - type: markdown
+      content: Off = the valve follows its dial. On = the tank is held at the setback
+        temperature instead (55–155 °F).
+    - type: tile
+      entity: switch.water_heater_enable_setback_temperature
+      name: Use setback
+      icon: mdi:calendar-clock
+    - type: tile
+      entity: number.water_heater_setback_temperature
+      name: Setback temperature
+      icon: mdi:thermometer-chevron-down
+      features:
+      - type: numeric-input
+        style: buttons
+      features_position: bottom
+  - type: grid
+    cards:
+    - type: heading
+      heading: Health
+      heading_style: title
+    - type: entities
+      show_header_toggle: false
+      entities:
+      - entity: sensor.water_heater_valve_link
+        name: Valve link
+      - entity: sensor.water_heater_valve_missed_replies
+        name: Missed replies (last 30 polls)
+      - entity: sensor.water_heater_control_state
+        name: Control state
+      - entity: binary_sensor.water_heater_low_thermopile_voltage
+        name: Low thermopile voltage
+      - entity: sensor.water_heater_temperature_hysteresis
+        name: Hysteresis
+      - entity: sensor.water_heater_heat_cycles
+        name: Heat cycles
+      - entity: sensor.water_heater_ambient_temperature
+        name: Valve ambient
+      - entity: button.water_heater_restart
+        name: Restart the ESP (if the valve stops answering)
+  badges:
+  - type: entity
+    entity: sensor.water_heater_valve_link
+    name: Valve
+    show_name: true
+    show_state: true
+    show_icon: true
+    color: green
+    visibility:
+    - condition: state
+      entity: sensor.water_heater_valve_link
+      state: OK
+  - type: entity
+    entity: sensor.water_heater_valve_link
+    name: Valve
+    show_name: true
+    show_state: true
+    show_icon: true
+    color: amber
+    visibility:
+    - condition: state
+      entity: sensor.water_heater_valve_link
+      state: Missing replies
+  - type: entity
+    entity: sensor.water_heater_valve_link
+    name: Valve
+    show_name: true
+    show_state: true
+    show_icon: true
+    color: red
+    visibility:
+    - condition: state
+      entity: sensor.water_heater_valve_link
+      state_not:
+      - OK
+      - Missing replies
+  - type: entity
+    entity: sensor.water_heater_valve_missed_replies
+    name: Missed (last 30)
+    show_name: true
+    show_state: true
+    show_icon: true
+    color: amber
+    visibility:
+    - condition: numeric_state
+      entity: sensor.water_heater_valve_missed_replies
+      above: 0
