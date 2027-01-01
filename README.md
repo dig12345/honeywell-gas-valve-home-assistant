@@ -9,6 +9,10 @@ The protocol work and the ESPHome driver are **Russ Dill's**: [github.com/russdi
 - **Home Assistant extras:** alarms (pilot out, comms down, not recovering), a dashboard and a weekly schedule.
 - **Field notes:** what the readings mean on a real tank.
 
+<img src="photos/valve-front.jpg" width="480" alt="Honeywell WV8840 gas control valve on a water heater. The COM port is the small white socket at the bottom centre.">
+
+*This is the valve. The **COM** port is the small white socket at the bottom centre, between the igniter socket (left) and the red/white thermopile socket (right).*
+
 ![Wiring](docs/wiring.svg)
 
 ## Tested on
